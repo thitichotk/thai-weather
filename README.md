@@ -2,22 +2,22 @@
 
 **Live: [thaiweather.streamlit.app](https://thaiweather.streamlit.app)** (Thai interface)
 
-Thai-Weather (ระบบรวบรวมและวิเคราะห์ข้อมูลอุตุนิยมวิทยา) collects daily observations from 127 Thai weather
-stations, cleans them, and charts them by month next to NOAA's **Oceanic Niño Index (ONI)**, so you can see how
+Thai-Weather (ระบบรวบรวมและวิเคราะห์ข้อมูลอุตุนิยมวิทยา) collects daily observations from Thai weather
+stations (synced from Meteostat and the TMD Station API with a curated local baseline of 131 stations), cleans them, and charts them by month next to NOAA's **Oceanic Niño Index (ONI)**, so you can see how
 rain and temperature moved through El Niño and La Niña years.
 
 ![Monthly rain, temperature and ONI for the Central and Eastern regions](assets/screenshot.png)
 
 ## What it does
 
-- **Pick regions, then stations.** Six regions, 127 stations, from 1950 to today (Bangkok time). The default is the
+- **Pick regions, then stations.** Six regions, 131+ WMO stations (auto-refreshed every 24h from TMD API and Meteostat with `stations.json` as offline fallback), from 1950 to today (Bangkok time). The default is the
   last five years.
 - **Fetches in parallel.** Up to 12 stations at a time. Network errors are retried with back-off. When a station
-  has no data, the nearest *other* Meteostat station within 50 km stands in for it, the map shows where that data
+  has no data, up to 3 nearby Meteostat stations within 50 km are tried in order, the map shows where that data
   really comes from, and a fallback that is already counted is never averaged twice.
-- **Cleans without guessing.** Interior gaps of up to 14 days are filled linearly per station; longer gaps stay
-  empty. Missing rain stays missing instead of counting as 0 mm. Only the first and last months of the series are
-  padded, and the app tells you which indicators are incomplete.
+- **Cleans without guessing.** Interior gaps of up to 14 calendar days are filled linearly per station; longer gaps stay
+  empty. Missing rain stays missing instead of counting as 0 mm. Missing months stay empty rather than being padded, and
+  the app tells you which indicators are incomplete.
 - **Adds ONI.** NOAA's seasonal ONI values are mapped to months and labelled by El Niño / La Niña strength.
 - **Shows and exports.** Rain, temperature and ONI on one time axis, per-station charts, a station map, and CSV or
   Excel downloads that don't reset the page.
@@ -56,7 +56,7 @@ flowchart LR
 | `weather_fetcher.py` | Station list, Meteostat fetch with retry and fallback, NOAA ONI scrape |
 | `data_processing.py` | Gap filling, daily and monthly aggregation, ONI labels, Excel export |
 | `ui_components.py` | Region and station pickers, Plotly theme |
-| `stations.json` | 127 stations keyed by WMO ID: `name`, `address`, `lat`, `lon`, `region` |
+| `stations.json` | 131 curated stations keyed by WMO ID (offline fallback and Thai metadata base): `name`, `address`, `lat`, `lon`, `region` |
 | `.streamlit/` | Theme (`config.toml`) and styling (`style.css`) |
 | `tests/` | Checks for the gap-filling and rain rules |
 

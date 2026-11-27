@@ -2,21 +2,33 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Tuple
 
 import meteostat as ms
 import pandas as pd
 import requests
 import streamlit as st
 
+try:
+    from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+except ImportError:  # pragma: no cover - fallback for older Streamlit internals
+    add_script_run_ctx = None
+    get_script_run_ctx = None
+
 REQUEST_TIMEOUT_SECONDS = 30
+STATION_API_TIMEOUT_SECONDS = 10
 MAX_RETRIES = 3
 BASE_BACKOFF_SECONDS = 1.0
 MAX_PARALLEL_WORKERS = 12
+FALLBACK_CANDIDATE_LIMIT = 3
+USER_AGENT = "Thai-Weather/1.0 (+https://github.com/thitichotk/thai-weather)"
 ONI_SOURCE_URL = "https://www.cpc.ncep.noaa.gov/products/analysis_monitoring/enso/oni/v6/"
+TMD_STATION_API_URL = "https://data.tmd.go.th/api/Station/v1/"
 
 # Anchor the station master file to this module's directory so the app works
 # regardless of the current working directory it is launched from.
@@ -35,13 +47,76 @@ REGION_COLORS = {
     "ภาคใต้": "#1a9e8f",               # teal
 }
 
+# 6-region mapping (Royal Society / NRCT) for Thai province names from TMD API.
+PROVINCE_TO_REGION = {
+    # ภาคเหนือ (9)
+    "เชียงใหม่": "ภาคเหนือ", "เชียงราย": "ภาคเหนือ", "ลำปาง": "ภาคเหนือ",
+    "ลำพูน": "ภาคเหนือ", "แม่ฮ่องสอน": "ภาคเหนือ", "น่าน": "ภาคเหนือ",
+    "พะเยา": "ภาคเหนือ", "แพร่": "ภาคเหนือ", "อุตรดิตถ์": "ภาคเหนือ",
+    # ภาคตะวันออกเฉียงเหนือ (20)
+    "กาฬสินธุ์": "ภาคตะวันออกเฉียงเหนือ", "ขอนแก่น": "ภาคตะวันออกเฉียงเหนือ",
+    "ชัยภูมิ": "ภาคตะวันออกเฉียงเหนือ", "นครพนม": "ภาคตะวันออกเฉียงเหนือ",
+    "นครราชสีมา": "ภาคตะวันออกเฉียงเหนือ", "บึงกาฬ": "ภาคตะวันออกเฉียงเหนือ",
+    "บุรีรัมย์": "ภาคตะวันออกเฉียงเหนือ", "มหาสารคาม": "ภาคตะวันออกเฉียงเหนือ",
+    "มุกดาหาร": "ภาคตะวันออกเฉียงเหนือ", "ยโสธร": "ภาคตะวันออกเฉียงเหนือ",
+    "ร้อยเอ็ด": "ภาคตะวันออกเฉียงเหนือ", "เลย": "ภาคตะวันออกเฉียงเหนือ",
+    "ศรีสะเกษ": "ภาคตะวันออกเฉียงเหนือ", "สกลนคร": "ภาคตะวันออกเฉียงเหนือ",
+    "สุรินทร์": "ภาคตะวันออกเฉียงเหนือ", "หนองคาย": "ภาคตะวันออกเฉียงเหนือ",
+    "หนองบัวลำภู": "ภาคตะวันออกเฉียงเหนือ", "อำนาจเจริญ": "ภาคตะวันออกเฉียงเหนือ",
+    "อุดรธานี": "ภาคตะวันออกเฉียงเหนือ", "อุบลราชธานี": "ภาคตะวันออกเฉียงเหนือ",
+    # ภาคตะวันตก (5)
+    "ตาก": "ภาคตะวันตก", "กาญจนบุรี": "ภาคตะวันตก", "ราชบุรี": "ภาคตะวันตก",
+    "เพชรบุรี": "ภาคตะวันตก", "ประจวบคีรีขันธ์": "ภาคตะวันตก",
+    # ภาคตะวันออก (7)
+    "ชลบุรี": "ภาคตะวันออก", "ระยอง": "ภาคตะวันออก", "จันทบุรี": "ภาคตะวันออก",
+    "ตราด": "ภาคตะวันออก", "ฉะเชิงเทรา": "ภาคตะวันออก", "ปราจีนบุรี": "ภาคตะวันออก",
+    "สระแก้ว": "ภาคตะวันออก",
+    # ภาคกลาง (22)
+    "กรุงเทพมหานคร": "ภาคกลาง", "สมุทรปราการ": "ภาคกลาง", "นนทบุรี": "ภาคกลาง",
+    "ปทุมธานี": "ภาคกลาง", "พระนครศรีอยุธยา": "ภาคกลาง", "อ่างทอง": "ภาคกลาง",
+    "ลพบุรี": "ภาคกลาง", "สิงห์บุรี": "ภาคกลาง", "ชัยนาท": "ภาคกลาง",
+    "สระบุรี": "ภาคกลาง", "นครนายก": "ภาคกลาง", "นครสวรรค์": "ภาคกลาง",
+    "อุทัยธานี": "ภาคกลาง", "กำแพงเพชร": "ภาคกลาง", "สุโขทัย": "ภาคกลาง",
+    "พิษณุโลก": "ภาคกลาง", "พิจิตร": "ภาคกลาง", "เพชรบูรณ์": "ภาคกลาง",
+    "สุพรรณบุรี": "ภาคกลาง", "นครปฐม": "ภาคกลาง", "สมุทรสาคร": "ภาคกลาง",
+    "สมุทรสงคราม": "ภาคกลาง",
+    # ภาคใต้ (14)
+    "ชุมพร": "ภาคใต้", "สุราษฎร์ธานี": "ภาคใต้", "นครศรีธรรมราช": "ภาคใต้",
+    "พัทลุง": "ภาคใต้", "สงขลา": "ภาคใต้", "ปัตตานี": "ภาคใต้",
+    "ยะลา": "ภาคใต้", "นราธิวาส": "ภาคใต้", "ระนอง": "ภาคใต้",
+    "พังงา": "ภาคใต้", "ภูเก็ต": "ภาคใต้", "กระบี่": "ภาคใต้",
+    "ตรัง": "ภาคใต้", "สตูล": "ภาคใต้",
+}
 
-@st.cache_data(show_spinner=False)
-def load_stations() -> Dict[str, Dict[str, Any]]:
-    if not STATIONS_FILE.exists():
+
+def iso_province_to_region(code: Any) -> str | None:
+    """Map ISO 3166-2:TH 2-digit province codes used by Meteostat stations.db to the 6 Thai regions."""
+    if code is None or pd.isna(code):
+        return None
+    raw = str(code).strip().removeprefix("TH-")
+    if not raw.isdigit():
+        return None
+    num = int(raw)
+    if 50 <= num <= 58:
+        return "ภาคเหนือ"
+    if 30 <= num <= 49:
+        return "ภาคตะวันออกเฉียงเหนือ"
+    if num in {63, 70, 71, 76, 77}:
+        return "ภาคตะวันตก"
+    if num in {20, 21, 22, 23, 24, 25, 27}:
+        return "ภาคตะวันออก"
+    if 80 <= num <= 96:
+        return "ภาคใต้"
+    if 10 <= num <= 19 or num in {26, 60, 61, 62, 64, 65, 66, 67, 72, 73, 74, 75}:
+        return "ภาคกลาง"
+    return None
+
+
+def load_local_stations(stations_file: Path = STATIONS_FILE) -> Dict[str, Dict[str, Any]]:
+    if not stations_file.exists():
         raise FileNotFoundError("ไม่พบไฟล์ stations.json กรุณาแปลงไฟล์สถานีเป็น JSON ก่อนใช้งาน")
 
-    with open(STATIONS_FILE, "r", encoding="utf-8") as f:
+    with open(stations_file, "r", encoding="utf-8") as f:
         stations = json.load(f)
 
     if not isinstance(stations, dict):
@@ -57,7 +132,7 @@ def load_stations() -> Dict[str, Dict[str, Any]]:
             continue
 
         try:
-            cleaned_stations[str(station_id)] = {
+            cleaned_stations[str(station_id).strip()] = {
                 "name": str(payload["name"]).strip(),
                 "address": str(payload["address"]).strip(),
                 "lat": float(payload["lat"]),
@@ -71,6 +146,150 @@ def load_stations() -> Dict[str, Dict[str, Any]]:
         raise ValueError("ไฟล์ stations.json ไม่มีข้อมูลสถานีที่ใช้งานได้")
 
     return cleaned_stations
+
+
+def fetch_tmd_stations() -> Dict[str, Dict[str, Any]]:
+    """Best-effort fetch of official WMO stations from TMD's Station/v1 API."""
+    # shortcut: defaults to TMD's public demo credentials; set TMD_API_UID/TMD_API_UKEY if rate-limited.
+    uid = os.environ.get("TMD_API_UID", "demo")
+    ukey = os.environ.get("TMD_API_UKEY", "demokey")
+    response = requests.get(
+        TMD_STATION_API_URL,
+        params={"uid": uid, "ukey": ukey, "format": "json"},
+        headers={"User-Agent": USER_AGENT},
+        timeout=STATION_API_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    raw_list = payload.get("Station") if isinstance(payload, dict) else None
+    if not isinstance(raw_list, list):
+        return {}
+
+    stations: Dict[str, Dict[str, Any]] = {}
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        wmo_raw = item.get("WmoCode")
+        name_raw = item.get("StationNameThai")
+        province_raw = item.get("Province")
+        if not (isinstance(wmo_raw, str) and isinstance(name_raw, str) and isinstance(province_raw, str)):
+            continue
+        wmo_id = wmo_raw.strip()
+        name = name_raw.strip()
+        province = province_raw.strip()
+        region = PROVINCE_TO_REGION.get(province)
+        if not (wmo_id.isdigit() and name and region):
+            continue
+        try:
+            lat = float(item["Latitude"])
+            lon = float(item["Longitude"])
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        display_name = name if name.startswith("สถานี") or name.startswith("ศูนย์") else f"สถานีอุตุนิยมวิทยา{name}"
+        address = province if province == "กรุงเทพมหานคร" else f"จ.{province}"
+        stations[wmo_id] = {
+            "name": display_name,
+            "address": address,
+            "lat": lat,
+            "lon": lon,
+            "region": region,
+        }
+    return stations
+
+
+def fetch_meteostat_th_stations() -> Dict[str, Dict[str, Any]]:
+    """Query Meteostat's stations.db for Thailand WMO stations."""
+    df = ms.stations.query(
+        """
+        SELECT s.id, n.name, s.region, s.latitude, s.longitude, i.value AS wmo
+        FROM stations s
+        LEFT JOIN names n ON s.id = n.station AND n.language = 'en'
+        INNER JOIN identifiers i ON s.id = i.station AND i.key = 'wmo'
+        WHERE s.country = 'TH';
+        """
+    )
+    if df is None or df.empty:
+        return {}
+
+    stations: Dict[str, Dict[str, Any]] = {}
+    for _, row in df.iterrows():
+        wmo_id = str(row.get("wmo") or "").strip()
+        if not wmo_id.isdigit():
+            continue
+        region = iso_province_to_region(row.get("region"))
+        try:
+            lat = float(row["latitude"])
+            lon = float(row["longitude"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        name = str(row.get("name") or f"Station {wmo_id}").strip()
+        stations[wmo_id] = {
+            "name": name,
+            "address": "ประเทศไทย",
+            "lat": lat,
+            "lon": lon,
+            "region": region or "ภาคกลาง",
+        }
+    return stations
+
+
+def merge_station_catalogs(
+    local_stations: Dict[str, Dict[str, Any]],
+    tmd_stations: Dict[str, Dict[str, Any]] | None = None,
+    meteostat_stations: Dict[str, Dict[str, Any]] | None = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Merge local curated Thai stations with live TMD and Meteostat WMO catalogs.
+
+    Local entries take precedence for Thai names, addresses, and high-precision GPS;
+    live sources contribute any newly discovered WMO stations automatically.
+    """
+    merged: Dict[str, Dict[str, Any]] = {sid: dict(info) for sid, info in local_stations.items()}
+    tmd_map = tmd_stations or {}
+    ms_map = meteostat_stations or {}
+
+    for wmo_id, info in tmd_map.items():
+        if wmo_id not in merged:
+            merged[wmo_id] = dict(info)
+
+    for wmo_id, info in ms_map.items():
+        if wmo_id not in merged:
+            merged[wmo_id] = dict(info)
+
+    if ms_map:
+        for wmo_id, info in merged.items():
+            info["in_meteostat"] = wmo_id in ms_map
+
+    return merged
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_stations_with_meta() -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    local = load_local_stations()
+    sources = ["stations.json"]
+
+    tmd_stations: Dict[str, Dict[str, Any]] = {}
+    try:
+        tmd_stations = fetch_tmd_stations()
+        if tmd_stations:
+            sources.append("TMD API")
+    except Exception:
+        tmd_stations = {}
+
+    meteostat_stations: Dict[str, Dict[str, Any]] = {}
+    try:
+        meteostat_stations = fetch_meteostat_th_stations()
+        if meteostat_stations:
+            sources.append("Meteostat")
+    except Exception:
+        meteostat_stations = {}
+
+    return merge_station_catalogs(local, tmd_stations, meteostat_stations), sources
+
+
+def load_stations() -> Dict[str, Dict[str, Any]]:
+    stations, _ = load_stations_with_meta()
+    return stations
 
 
 class EmptyStationData(Exception):
@@ -87,26 +306,34 @@ def fetch_daily_dataframe(station_id: str, start, end) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=86400, max_entries=1024, show_spinner=False)
-def find_fallback_station(station_id: str, lat: float, lon: float):
-    """Nearest Meteostat station within 50 km that is not the station itself."""
-    nearby = ms.stations.nearby(ms.Point(lat, lon), limit=5)
+def find_fallback_stations(station_id: str, lat: float, lon: float, limit: int = FALLBACK_CANDIDATE_LIMIT) -> List[Dict[str, Any]]:
+    """Up to `limit` nearest Meteostat stations within 50 km, excluding `station_id`."""
+    nearby = ms.stations.nearby(ms.Point(lat, lon), limit=limit + 2)
+    candidates: List[Dict[str, Any]] = []
+    if nearby is None or nearby.empty:
+        return candidates
     for nearby_id, row in nearby.iterrows():
         if str(nearby_id) != station_id:
-            return {
-                "id": str(nearby_id),
-                "name": str(row["name"]),
-                "lat": float(row["latitude"]),
-                "lon": float(row["longitude"]),
-            }
-    return None
+            candidates.append(
+                {
+                    "id": str(nearby_id),
+                    "name": str(row["name"]),
+                    "lat": float(row["latitude"]),
+                    "lon": float(row["longitude"]),
+                }
+            )
+            if len(candidates) >= limit:
+                break
+    return candidates
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def fetch_oni_data() -> pd.DataFrame:
-    response = requests.get(ONI_SOURCE_URL, timeout=REQUEST_TIMEOUT_SECONDS)
-    response.raise_for_status()
+def find_fallback_station(station_id: str, lat: float, lon: float):
+    candidates = find_fallback_stations(station_id, lat, lon, limit=1)
+    return candidates[0] if candidates else None
 
-    dfs = pd.read_html(io.StringIO(response.text))
+
+def _parse_oni_html(html: str) -> pd.DataFrame:
+    dfs = pd.read_html(io.StringIO(html))
     if not dfs:
         raise ValueError("ไม่พบตารางข้อมูล ONI จากแหล่งข้อมูล NOAA")
 
@@ -121,10 +348,12 @@ def fetch_oni_data() -> pd.DataFrame:
         raise ValueError("ไม่พบตาราง ONI ที่มีคอลัมน์ Year")
 
     if str(df_oni_raw.iloc[0, 0]).strip() == "Year":
-        df_oni_raw.columns = df_oni_raw.iloc[0]
-        df_oni_raw = df_oni_raw[1:]
+        df_oni_raw.columns = [str(c).strip() for c in df_oni_raw.iloc[0]]
+        df_oni_raw = df_oni_raw[1:].copy()
+    else:
+        df_oni_raw.columns = [str(c).strip() for c in df_oni_raw.columns]
 
-    df_oni_raw = df_oni_raw[df_oni_raw["Year"] != "Year"].copy()
+    df_oni_raw = df_oni_raw[df_oni_raw["Year"].astype(str).str.strip() != "Year"].copy()
 
     season_to_month = {
         "DJF": 1,
@@ -142,16 +371,40 @@ def fetch_oni_data() -> pd.DataFrame:
     }
 
     df_oni = df_oni_raw.melt(id_vars=["Year"], var_name="Season", value_name="ONI_Index")
+    df_oni["Season"] = df_oni["Season"].astype(str).str.strip()
     df_oni["Month"] = df_oni["Season"].map(season_to_month)
-    df_oni = df_oni.dropna(subset=["Month", "ONI_Index"])
-    df_oni = df_oni[df_oni["ONI_Index"] != ""]
-    df_oni["ONI_Index"] = pd.to_numeric(df_oni["ONI_Index"], errors="coerce")
-    df_oni["year_month"] = df_oni.apply(lambda row: f"{int(row['Year'])}-{int(row['Month']):02d}", axis=1)
+    df_oni["Year"] = pd.to_numeric(df_oni["Year"].astype(str).str.strip(), errors="coerce")
+    df_oni["ONI_Index"] = pd.to_numeric(df_oni["ONI_Index"].astype(str).str.strip(), errors="coerce")
+    df_oni = df_oni.dropna(subset=["Year", "Month", "ONI_Index"])
+    df_oni = df_oni[df_oni["ONI_Index"].abs() < 10.0]
 
-    result = df_oni[["year_month", "ONI_Index"]].sort_values("year_month").reset_index(drop=True)
-    if result.empty:
+    if df_oni.empty:
         raise ValueError("ตาราง ONI ว่างหลังจากทำความสะอาดข้อมูล")
-    return result
+
+    df_oni["year_month"] = [
+        f"{int(year)}-{int(month):02d}"
+        for year, month in zip(df_oni["Year"], df_oni["Month"])
+    ]
+    return df_oni[["year_month", "ONI_Index"]].sort_values("year_month").reset_index(drop=True)
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def fetch_oni_data() -> pd.DataFrame:
+    last_error: Exception | None = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            response = requests.get(
+                ONI_SOURCE_URL,
+                headers={"User-Agent": USER_AGENT},
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            return _parse_oni_html(response.text)
+        except Exception as exc:
+            last_error = exc
+            if attempt < MAX_RETRIES:
+                time.sleep(BASE_BACKOFF_SECONDS * (2 ** (attempt - 1)))
+    raise last_error  # type: ignore[misc]
 
 
 def _fetch_with_retry(station_id: str, start_date, query_end_date, logs: list, label: str):
@@ -177,16 +430,20 @@ def fetch_station_with_retry(wmo_id: str, info: Dict[str, Any], start_date, quer
 
     if station_df is None:
         try:
-            fallback = find_fallback_station(wmo_id, info["lat"], info["lon"])
+            fallbacks = find_fallback_stations(wmo_id, info["lat"], info["lon"])
         except Exception as e:
-            fallback = None
+            fallbacks = []
             logs.append(f"Fallback lookup failed: {type(e).__name__}: {e}")
-        if fallback is None:
+        if not fallbacks:
             logs.append("Fallback lookup: no other station within 50 km")
         else:
-            station_df, station_reason = _fetch_with_retry(fallback["id"], start_date, query_end_date, logs, "Fallback")
-            if station_df is not None:
-                source, station_source = fallback, "fallback"
+            for candidate in fallbacks:
+                station_df, station_reason = _fetch_with_retry(
+                    candidate["id"], start_date, query_end_date, logs, "Fallback"
+                )
+                if station_df is not None:
+                    source, station_source = candidate, "fallback"
+                    break
 
     if station_df is not None:
         station_df = station_df.copy()
@@ -255,11 +512,20 @@ def fetch_stations_parallel(wmo_stations, start_date, query_end_date, progress_b
 
     station_items = list(wmo_stations.items())
     total_stations = len(station_items)
-    max_workers = min(MAX_PARALLEL_WORKERS, total_stations) if total_stations > 0 else 1
+    if total_stations == 0:
+        return all_weather_data, fetched_stations, failed_stations, station_results
+
+    max_workers = min(MAX_PARALLEL_WORKERS, total_stations)
+    script_ctx = get_script_run_ctx() if get_script_run_ctx else None
+
+    def _run_with_ctx(wmo_id, info):
+        if script_ctx is not None and add_script_run_ctx is not None:
+            add_script_run_ctx(threading.current_thread(), script_ctx)
+        return fetch_station_with_retry(wmo_id, info, start_date, query_end_date)
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_station = {
-            executor.submit(fetch_station_with_retry, wmo_id, info, start_date, query_end_date): (wmo_id, info)
+            executor.submit(_run_with_ctx, wmo_id, info): (wmo_id, info)
             for wmo_id, info in station_items
         }
 

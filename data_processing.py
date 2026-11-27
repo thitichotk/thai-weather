@@ -40,10 +40,22 @@ def classify_oni(oni_value):
 
 
 def interpolate_short_gaps(col: pd.Series, max_gap: int = INTERPOLATE_LIMIT_DAYS) -> pd.Series:
-    """Linear fill for interior gaps of at most `max_gap` days; longer gaps and the edges stay empty."""
+    """Linear fill for interior gaps of at most `max_gap` calendar days; longer gaps and edges stay empty."""
     filled = col.interpolate(method="linear", limit_area="inside")
     gap_len = col.isna().groupby(col.notna().cumsum()).transform("sum")
     return filled.where(col.notna() | (gap_len <= max_gap))
+
+
+def _interpolate_station_daily(group: pd.DataFrame, cols: list[str], max_gap: int) -> pd.DataFrame:
+    """Reindex one station onto a continuous daily calendar before interpolating short interior gaps."""
+    station_id = group["wmo_id"].iloc[0]
+    ordered = group.sort_values("date").drop_duplicates(subset=["date"], keep="last")
+    full_dates = pd.date_range(ordered["date"].min(), ordered["date"].max(), freq="D")
+    reindexed = ordered.set_index("date")[cols + ["prcp"]].reindex(full_dates)
+    for col in cols:
+        reindexed[col] = interpolate_short_gaps(reindexed[col], max_gap=max_gap)
+    reindexed["wmo_id"] = station_id
+    return reindexed.reset_index(names="date")
 
 
 def build_monthly_weather_dataframe(all_weather_data: List[pd.DataFrame]) -> pd.DataFrame:
@@ -57,13 +69,19 @@ def build_monthly_weather_dataframe(all_weather_data: List[pd.DataFrame]) -> pd.
     if "date" not in df_raw.columns:
         raise ValueError("ข้อมูลดิบไม่มีคอลัมน์วันที่ (date/time)")
 
-    df_raw["date"] = pd.to_datetime(df_raw["date"], errors="coerce")
+    df_raw["date"] = pd.to_datetime(df_raw["date"], errors="coerce").dt.normalize()
     df_raw = df_raw.dropna(subset=["date"])
     if df_raw.empty:
         raise ValueError("ไม่พบข้อมูลวันที่ที่ถูกต้องหลังจากทำความสะอาด")
 
+    if "wmo_id" not in df_raw.columns:
+        df_raw["wmo_id"] = "unknown"
+    df_raw["wmo_id"] = df_raw["wmo_id"].astype(str)
+
     # Missing rain stays missing: counting it as 0 mm would pull the averages down.
-    df_raw["prcp"] = pd.to_numeric(df_raw.get("prcp"), errors="coerce")
+    if "prcp" not in df_raw.columns:
+        df_raw["prcp"] = np.nan
+    df_raw["prcp"] = pd.to_numeric(df_raw["prcp"], errors="coerce")
 
     cols_to_interp = ["temp", "tmin", "tmax", "rhum", "pres", "wspd"]
     for col in cols_to_interp:
@@ -71,13 +89,14 @@ def build_monthly_weather_dataframe(all_weather_data: List[pd.DataFrame]) -> pd.
             df_raw[col] = np.nan
         df_raw[col] = pd.to_numeric(df_raw[col], errors="coerce")
 
-    # Interpolate short gaps per station in chronological order. Sorting first
-    # guarantees linear interpolation follows the time axis, and transform keeps
-    # the result aligned to the original rows without index gymnastics.
-    df_raw = df_raw.sort_values(["wmo_id", "date"])
-    df_raw[cols_to_interp] = df_raw.groupby("wmo_id")[cols_to_interp].transform(interpolate_short_gaps)
+    # Reindex each station to daily calendar dates so max_gap=14 counts calendar days, not rows.
+    cleaned_stations = [
+        _interpolate_station_daily(group, cols_to_interp, INTERPOLATE_LIMIT_DAYS)
+        for _, group in df_raw.groupby("wmo_id", sort=False)
+    ]
+    df_cleaned = pd.concat(cleaned_stations, ignore_index=True)
 
-    df_daily = df_raw.groupby("date", as_index=False).agg(
+    df_daily = df_cleaned.groupby("date", as_index=False).agg(
         {
             "temp": "mean",
             "tmin": "mean",
@@ -101,9 +120,7 @@ def build_monthly_weather_dataframe(all_weather_data: List[pd.DataFrame]) -> pd.
         rainy_days=("prcp", lambda x: (x > 0.5).sum() if x.notna().any() else np.nan),
     )
 
-    # Fill only the leading/trailing edges of the series; interior gaps and
-    # fully-empty indicators stay NaN so nothing is guessed in the middle.
-    df_monthly = df_monthly.bfill(limit_area="outside").ffill(limit_area="outside")
+    # Missing months remain NaN rather than fabricating values via edge bfill/ffill.
     df_monthly["year_month"] = df_monthly["year_month"].astype(str)
     return df_monthly
 
