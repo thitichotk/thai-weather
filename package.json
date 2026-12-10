@@ -1,0 +1,25 @@
+{
+  "name": "thai-weather",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.worker.json",
+    "test": "vitest run",
+    "sync:meteostat": "node scripts/sync-meteostat.mjs"
+  },
+  "dependencies": {
+    "plotly.js-dist-min": "^3.0.1",
+    "write-excel-file": "^2.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.1",
+    "@cloudflare/workers-types": "^5.20261209.1",
+    "cf": "^1.0.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.0",
+    "vitest": "^4.1.0"
+  }
+}

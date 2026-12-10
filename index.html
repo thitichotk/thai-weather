@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Thai-Weather · ระบบรวบรวมและวิเคราะห์ข้อมูลอุตุนิยมวิทยา</title>
+    <meta
+      name="description"
+      content="ระบบรวบรวมและวิเคราะห์ข้อมูลอุตุนิยมวิทยาประเทศไทยจาก Meteostat และกรมอุตุนิยมวิทยา ผนวกดัชนี ONI จาก NOAA"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Sarabun:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
+    />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0,0"
+    />
+  </head>
+  <body>
+    <main class="page">
+      <header class="app-header">
+        <div class="header-copy">
+          <h1>ระบบรวบรวมและวิเคราะห์ข้อมูลอุตุนิยมวิทยา</h1>
+          <h2>ประเทศไทย</h2>
+          <p class="lead">
+            ระบบอัตโนมัติสำหรับสืบค้นข้อมูลจากสถานีตรวจอากาศกรมอุตุนิยมวิทยาโดยใช้ Meteostat API
+            พร้อมผนวกรวมดัชนีชี้วัดปรากฏการณ์เอลนีโญ-ลานีญา (ONI) จาก NOAA ผ่านกระบวนการทำความสะอาดข้อมูล
+            (Data Cleaning) และแสดงผลในรูปแบบ Visualizations เพื่อสนับสนุนการตัดสินใจ
+          </p>
+        </div>
+        <div class="header-logos">
+          <img id="tmd-logo" alt="กรมอุตุนิยมวิทยา (TMD)" />
+          <img id="noaa-logo" alt="NOAA" />
+        </div>
+      </header>
+
+      <hr class="divider" />
+
+      <section aria-labelledby="query-heading">
+        <h3 id="query-heading">กำหนดภูมิภาคและช่วงเวลาการสืบค้นข้อมูล</h3>
+        <p id="catalog-caption" class="caption">กำลังโหลดฐานข้อมูลสถานี...</p>
+
+        <div class="control-panel">
+          <div class="control-block">
+            <div class="control-label">เลือกภูมิภาคที่ต้องการ</div>
+            <div id="region-grid" class="region-grid"></div>
+          </div>
+
+          <div class="control-block">
+            <div class="control-label">เลือกสถานีตรวจอากาศรายสถานี</div>
+            <label class="checkbox-label">
+              <input id="select-all-stations" type="checkbox" checked />
+              <span>เลือกสถานีทั้งหมดในภูมิภาคที่เลือก</span>
+            </label>
+            <p id="station-count-caption" class="caption small-gap"></p>
+
+            <div id="manual-station-picker" class="station-picker" hidden>
+              <div class="picker-toolbar">
+                <input
+                  id="station-search"
+                  type="search"
+                  placeholder="ค้นหาชื่อสถานี รหัส WMO หรือภูมิภาค..."
+                  autocomplete="off"
+                />
+                <button id="station-select-filtered" type="button" class="btn-chip">เลือกทั้งหมดที่แสดง</button>
+                <button id="station-clear-all" type="button" class="btn-chip">ล้างทั้งหมด</button>
+              </div>
+              <div id="station-tags" class="station-tags"></div>
+              <div id="station-list" class="station-list" role="listbox" aria-multiselectable="true"></div>
+            </div>
+          </div>
+
+          <div class="date-grid">
+            <div class="field">
+              <label for="start-date">วันที่เริ่มต้น</label>
+              <input id="start-date" type="date" min="1950-01-01" />
+            </div>
+            <div class="field">
+              <label for="end-date">วันที่สิ้นสุด</label>
+              <input id="end-date" type="date" min="1950-01-01" />
+            </div>
+          </div>
+
+          <p id="selection-summary" class="caption small-gap"></p>
+          <p id="large-selection-hint" class="caption small-gap hint-row" hidden>
+            <span class="material-symbols-rounded" aria-hidden="true">schedule</span>
+            การเลือกสถานีจำนวนมากอาจใช้เวลาสืบค้นนานขึ้น แนะนำให้จำกัดจำนวนสถานีหรือช่วงเวลาเพื่อความรวดเร็ว
+          </p>
+
+          <div class="action-row">
+            <button id="run-btn" type="button" class="btn-primary">ประมวลผลและทำความสะอาดข้อมูล</button>
+            <button id="cancel-btn" type="button" class="btn-secondary" hidden>ยกเลิก</button>
+          </div>
+        </div>
+      </section>
+
+      <div id="alerts-area" class="alerts-area" aria-live="polite"></div>
+
+      <section id="progress-section" class="progress-section" hidden aria-live="polite">
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <p id="status-text" class="status-text"></p>
+      </section>
+
+      <section id="results-section" class="results-section" hidden>
+        <p id="stale-notice" class="caption hint-row" hidden>
+          <span class="material-symbols-rounded" aria-hidden="true">info</span>
+          แสดงผลลัพธ์จากการสืบค้นก่อนหน้า — กดปุ่ม <strong>ประมวลผลและทำความสะอาดข้อมูล</strong> อีกครั้งเพื่ออัปเดตตามเงื่อนไขใหม่
+        </p>
+
+        <div id="result-banners" class="alerts-area"></div>
+
+        <details class="expander" id="station-log-expander">
+          <summary>รายละเอียดบันทึกการสืบค้นข้อมูลรายสถานี</summary>
+          <div class="expander-body">
+            <div class="table-wrap">
+              <table class="data-table" id="station-log-table"></table>
+            </div>
+          </div>
+        </details>
+
+        <div id="results-body" hidden>
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <div class="metric-label">สถานีที่สืบค้นสำเร็จ</div>
+              <div id="metric-stations" class="metric-value mono">—</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">จำนวนเดือนที่วิเคราะห์</div>
+              <div id="metric-months" class="metric-value mono">—</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">อุณหภูมิเฉลี่ย</div>
+              <div id="metric-temp" class="metric-value mono">—</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">ปริมาณฝนเฉลี่ย/เดือน</div>
+              <div id="metric-rain" class="metric-value mono">—</div>
+            </div>
+          </div>
+          <p id="enso-caption" class="caption" hidden></p>
+
+          <div class="tabs-bar" role="tablist">
+            <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="overview">
+              <span class="material-symbols-rounded" aria-hidden="true">monitoring</span>
+              ภาพรวมรายเดือน
+            </button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="station">
+              <span class="material-symbols-rounded" aria-hidden="true">sensors</span>
+              รายสถานี
+            </button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="map">
+              <span class="material-symbols-rounded" aria-hidden="true">map</span>
+              แผนที่สถานี
+            </button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="export">
+              <span class="material-symbols-rounded" aria-hidden="true">download</span>
+              ข้อมูลและส่งออก
+            </button>
+          </div>
+
+          <div class="tab-panel" data-panel="overview">
+            <h4>สถิติภูมิอากาศและดัชนี ONI รายเดือน</h4>
+            <p class="caption">
+              แต่ละแผงใช้แกนเวลาเดียวกัน (Small multiples) เลื่อนดูช่วงเวลาได้จากแถบด้านล่าง
+              และชี้เมาส์เพื่อเทียบค่าฝน อุณหภูมิ และดัชนี ONI ในเดือนเดียวกัน
+            </p>
+            <div id="monthly-chart" class="chart-card"></div>
+            <h4>ตารางสรุปผลข้อมูลรายเดือน</h4>
+            <div class="table-wrap">
+              <table class="data-table" id="monthly-table"></table>
+            </div>
+          </div>
+
+          <div class="tab-panel" data-panel="station" hidden>
+            <p class="caption">วิเคราะห์ข้อมูลแยกแต่ละสถานีที่เลือก (Station-Level)</p>
+            <div id="station-chart-filter-box" class="filter-box" hidden>
+              <label class="control-label">เลือกสถานีที่ต้องการเปรียบเทียบบนกราฟ</label>
+              <p class="caption small-gap">ค่าเริ่มต้นแสดง 10 สถานีแรกเพื่อให้กราฟอ่านง่าย ตารางด้านล่างยังคงแสดงครบทุกสถานี</p>
+              <div id="station-chart-checkboxes" class="chart-filter-list"></div>
+            </div>
+            <h4>แนวโน้มอุณหภูมิเฉลี่ยรายวันแยกตามสถานี</h4>
+            <div id="station-temp-chart" class="chart-card"></div>
+            <h4>แนวโน้มปริมาณฝนรายวันแยกตามสถานี</h4>
+            <div id="station-prcp-chart" class="chart-card"></div>
+            <h4>สรุปรายสถานี</h4>
+            <div class="table-wrap">
+              <table class="data-table" id="station-summary-table"></table>
+            </div>
+          </div>
+
+          <div class="tab-panel" data-panel="map" hidden>
+            <h4>แผนที่แสดงพิกัดสถานีอุตุนิยมวิทยาที่สืบค้นสำเร็จ</h4>
+            <div id="station-map" class="chart-card"></div>
+          </div>
+
+          <div class="tab-panel" data-panel="export" hidden>
+            <h4>ส่งออกข้อมูล (รวมดัชนี ONI)</h4>
+            <div class="export-row">
+              <button id="export-csv-btn" type="button" class="btn-download">ส่งออกเป็น CSV</button>
+              <button id="export-xlsx-btn" type="button" class="btn-download">ส่งออกเป็น Excel</button>
+            </div>
+
+            <h4>พจนานุกรมข้อมูล (Data Dictionary)</h4>
+            <details class="expander">
+              <summary>คลิกเพื่อดูคำอธิบายตัวแปรในชุดข้อมูล</summary>
+              <div class="expander-body">
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>ชื่อตัวแปร (Field)</th>
+                        <th>คำอธิบาย (Description)</th>
+                        <th>หน่วย (Unit)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr><td class="mono"><strong>year_month</strong></td><td>ปีและเดือนของข้อมูล</td><td>YYYY-MM</td></tr>
+                      <tr><td class="mono"><strong>temp_mean</strong></td><td>อุณหภูมิเฉลี่ยประจำเดือน</td><td>องศาเซลเซียส (°C)</td></tr>
+                      <tr><td class="mono"><strong>tmax_max</strong></td><td>ค่าสูงสุดในเดือนของอุณหภูมิสูงสุดรายวัน (เฉลี่ยทุกสถานีที่เลือก)</td><td>องศาเซลเซียส (°C)</td></tr>
+                      <tr><td class="mono"><strong>tmin_min</strong></td><td>ค่าต่ำสุดในเดือนของอุณหภูมิต่ำสุดรายวัน (เฉลี่ยทุกสถานีที่เลือก)</td><td>องศาเซลเซียส (°C)</td></tr>
+                      <tr><td class="mono"><strong>rhum_mean</strong></td><td>ความชื้นสัมพัทธ์เฉลี่ย</td><td>เปอร์เซ็นต์ (%)</td></tr>
+                      <tr><td class="mono"><strong>wspd_mean</strong></td><td>ความเร็วลมเฉลี่ย</td><td>กิโลเมตรต่อชั่วโมง (km/h)</td></tr>
+                      <tr><td class="mono"><strong>pres_mean</strong></td><td>ความกดอากาศเฉลี่ยที่ระดับน้ำทะเล</td><td>เฮกโตปาสคาล (hPa)</td></tr>
+                      <tr><td class="mono"><strong>prcp_sum</strong></td><td>ปริมาณน้ำฝนสะสมรวมในเดือนนั้น (ค่าเฉลี่ยรายวันของทุกสถานีที่มีข้อมูล รวมทั้งเดือน)</td><td>มิลลิเมตร (mm)</td></tr>
+                      <tr><td class="mono"><strong>rainy_days</strong></td><td>จำนวนวันที่ฝนตก (ค่าเฉลี่ยปริมาณฝนรายวันทุกสถานี &gt; 0.5 mm)</td><td>วัน (days)</td></tr>
+                      <tr><td class="mono"><strong>ONI_Index</strong></td><td>ดัชนี Oceanic Niño Index ชี้วัดความรุนแรงปรากฏการณ์เอลนีโญ/ลานีญา</td><td>-</td></tr>
+                      <tr><td class="mono"><strong>ONI_Label</strong></td><td>ผลการจัดประเภทความรุนแรงเอลนีโญ/ลานีญาจากค่า ONI</td><td>-</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <hr class="divider footer-divider" />
+      <footer class="app-footer">
+        เว็บไซต์นี้ไม่ใช่เว็บไซต์อย่างเป็นทางการของหน่วยงานรัฐ (Disclaimer: This is not an official website)
+      </footer>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,66 +1,69 @@
 # Thai-Weather
 
-**Live: [thaiweather.streamlit.app](https://thaiweather.streamlit.app)** (Thai interface)
+**Live: [thaiweather.thitichotk.com](https://thaiweather.thitichotk.com)** (Thai interface)
 
 Thai-Weather (ระบบรวบรวมและวิเคราะห์ข้อมูลอุตุนิยมวิทยา) collects daily observations from Thai weather
-stations (synced from Meteostat and the TMD Station API with a curated local baseline of 131 stations), cleans them, and charts them by month next to NOAA's **Oceanic Niño Index (ONI)**, so you can see how
-rain and temperature moved through El Niño and La Niña years.
+stations (synced from Meteostat and the TMD Station API with a curated local baseline of 131 stations), cleans them,
+and charts them by month next to NOAA's **Oceanic Niño Index (ONI)**, so you can see how rain and temperature moved
+through El Niño and La Niña years.
 
 ![Monthly rain, temperature and ONI for the Central and Eastern regions](assets/screenshot.png)
 
 ## What it does
 
-- **Pick regions, then stations.** Six regions, 131+ WMO stations (auto-refreshed every 24h from TMD API and Meteostat with `stations.json` as offline fallback), from 1950 to today (Bangkok time). The default is the
+- **Pick regions, then stations.** Six regions, 131+ WMO stations (merged from `stations.json`, live TMD Station API,
+  and Meteostat's regional station catalog, edge-cached for 24h), from 1950 to today (Bangkok time). Default is the
   last five years.
-- **Fetches in parallel.** Up to 12 stations at a time. Network errors are retried with back-off. When a station
-  has no data, up to 3 nearby Meteostat stations within 50 km are tried in order, the map shows where that data
-  really comes from, and a fallback that is already counted is never averaged twice.
+- **Fetches in parallel.** Up to 12 stations at a time directly from Meteostat's CDN (`data.meteostat.net`), skipping
+  out-of-inventory years. Network errors are retried with back-off. When a station has no data, up to 3 nearby
+  Meteostat stations within 50 km are tried in order, the map shows where that data really comes from, and a fallback
+  that is already counted is never averaged twice.
 - **Cleans without guessing.** Interior gaps of up to 14 calendar days are filled linearly per station; longer gaps stay
   empty. Missing rain stays missing instead of counting as 0 mm. Missing months stay empty rather than being padded, and
   the app tells you which indicators are incomplete.
-- **Adds ONI.** NOAA's seasonal ONI values are mapped to months and labelled by El Niño / La Niña strength.
+- **Adds ONI.** NOAA's seasonal ONI values are fetched and cached for 24h by the Worker, then mapped to months and
+  labelled by El Niño / La Niña strength.
 - **Shows and exports.** Rain, temperature and ONI on one time axis, per-station charts, a station map, and CSV or
-  Excel downloads that don't reset the page.
+  Excel downloads in the browser.
 
 ## Run it locally
 
-Needs Python 3.11+ (pandas 3).
+Needs Node.js 22+ and `pnpm`.
 
 ```bash
 git clone https://github.com/thitichotk/thai-weather.git
 cd thai-weather
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-streamlit run app.py              # http://localhost:8501
-pip install pytest && python -m pytest tests   # the cleaning rules
+pnpm install
+pnpm dev            # local Cloudflare Worker + Vite dev server
+pnpm test           # unit tests for cleaning, ONI parsing, and fallback rules
+pnpm build          # production Cloudflare Workers build
+pnpm deploy         # deploy to Cloudflare Workers (requires `cf auth login`)
+pnpm sync:meteostat # refresh meteostat_stations.json from Meteostat bulk catalog
 ```
-
-Streamlit Community Cloud redeploys the app from `main`.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    A[Regions + stations + dates] --> B[stations.json]
-    B --> C[Parallel Meteostat fetch<br/>retry + nearest-station fallback]
+    A[Regions + stations + dates] --> B["Worker /api/stations<br/>stations.json + TMD + Meteostat (24h cache)"]
+    B --> C["Browser parallel fetch<br/>data.meteostat.net + 50 km fallback"]
     C --> D[Per-station cleaning<br/>fill gaps of 14 days or less]
     D --> E[Daily mean across stations<br/>then monthly totals]
-    E --> F[Merge NOAA ONI + label]
-    F --> G[Charts, map, CSV / Excel]
+    E --> F["Worker /api/oni (24h cache)<br/>Merge NOAA ONI + label"]
+    F --> G[Plotly charts, OSM map, CSV / Excel]
 ```
 
 | Path | Role |
 |---|---|
-| `app.py` | Streamlit page: inputs, results, charts, exports |
-| `weather_fetcher.py` | Station list, Meteostat fetch with retry and fallback, NOAA ONI scrape |
-| `data_processing.py` | Gap filling, daily and monthly aggregation, ONI labels, Excel export |
-| `ui_components.py` | Region and station pickers, Plotly theme |
-| `stations.json` | 131 curated stations keyed by WMO ID (offline fallback and Thai metadata base): `name`, `address`, `lat`, `lon`, `region` |
-| `.streamlit/` | Theme (`config.toml`) and styling (`style.css`) |
-| `tests/` | Checks for the gap-filling and rain rules |
+| `index.html`, `src/` | Browser UI, Meteostat fetcher, data cleaning, Plotly charts/map, CSV/Excel export |
+| `worker/` | Edge-cached Cloudflare Worker API (`/api/stations`, `/api/oni`) |
+| `stations.json` | 131 curated Thai stations keyed by WMO ID (offline fallback and Thai metadata base) |
+| `meteostat_stations.json` | Pre-filtered regional Meteostat catalog (197 stations across TH + neighbors) with inventory years |
+| `scripts/sync-meteostat.mjs` | Refreshes `meteostat_stations.json` from Meteostat |
+| `cloudflare.config.ts` | Cloudflare Workers + Static Assets + custom domain config |
+| `tests/` | Vitest checks for gap-filling, rain rules, ONI parsing, and fallback deduplication |
 
-Built with Streamlit 1.56, pandas 3, Plotly 6 and the Meteostat 2.1.4 Python library.
+Built with TypeScript, Vite, Plotly.js 3, `write-excel-file`, and Cloudflare Workers + Static Assets.
 
 ### Monthly output columns
 
@@ -91,15 +94,6 @@ Built with Streamlit 1.56, pandas 3, Plotly 6 and the Meteostat 2.1.4 Python lib
 | -1.4 to -1.0 | La Niña, moderate |
 | -1.9 to -1.5 | La Niña, strong |
 | -2.0 or less | La Niña, very strong |
-
-## Troubleshooting
-
-- **`certificate verify failed` on macOS:** the app already points OpenSSL at `certifi`'s bundle. If you run the
-  code outside `app.py`, set `SSL_CERT_FILE=$(python -m certifi)` yourself. Certificate checks stay on.
-- **`No module named 'meteostat.api'`:** the install was interrupted. Run
-  `pip install --force-reinstall --no-cache-dir meteostat==2.1.4`.
-- **Slow or failing fetches:** pick fewer stations or a shorter range. The per-station log on the results page
-  says why each station failed.
 
 ## Credits and licence
 
